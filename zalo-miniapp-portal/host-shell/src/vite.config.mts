@@ -9,16 +9,12 @@ export default defineConfig({
   plugins: [
     // zaloMiniApp(), // bật nếu bạn có plugin
     react(),
-    // Temporarily disable automatic Module Federation remotes in dev to avoid
-    // eager fetching of /remoteEntry.js which can cause 404 when the remote
-    // dev server isn't ready. We instead dynamically import the remote module
-    // directly from the remote dev server URL from the Dashboard page.
-    // federation({
-    //   remotes: {
-    //     remote_react: "http://localhost:3001/remoteEntry.js",
-    //   },
-    //   shared: ["react", "react-dom"],
-    // }),
+    federation({
+      remotes: {
+        remote_react: "http://localhost:3001/remoteEntry.js",
+      },
+      shared: ["react", "react-dom"],
+    }),
   ],
   resolve: {
     alias: {

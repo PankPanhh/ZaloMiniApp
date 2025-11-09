@@ -47,17 +47,26 @@ export default function Dashboard() {
   const [attempts, setAttempts] = useState(0);
   const [remoteError, setRemoteError] = useState(null);
 
-  // In dev we check the direct module URL rather than a federation remoteEntry
-  const REMOTE_URL = 'http://localhost:3001/RemoteReactApp.jsx';
+  // For federation we check the remoteEntry so the federation runtime can load the remote
+  const REMOTE_ENTRY = 'http://localhost:3001/remoteEntry.js';
   const REMOTE_BASE = 'http://localhost:3001';
   const [LazyRemote, setLazyRemote] = useState(null);
+  const remoteWinRef = useRef(null);
 
   // listen for messages from iframe (remote-angular)
   useEffect(() => {
     const onMessage = (ev) => {
       const { type, payload } = ev.data || {};
+      console.log('[Host] received postMessage from iframe/remote:', type, payload);
       if (type === 'REMOTE_USER_SELECTED') {
+        console.log('[Host] setting selectedUser from remote-angular:', payload);
         setSelectedUser(payload);
+      }
+      if (type === 'REMOTE_PING') {
+        console.log('[Host] received REMOTE_PING:', payload);
+      }
+      if (type === 'REMOTE_ANGULAR_READY') {
+        console.log('[Host] remote-angular ready', payload);
       }
     };
     window.addEventListener('message', onMessage);
@@ -67,7 +76,18 @@ export default function Dashboard() {
   // send theme/user to iframe when selectedUser changes
   useEffect(() => {
     if (iframeRef.current?.contentWindow) {
+      console.log('[Host] posting HOST_SELECTED_USER to iframe', selectedUser);
       iframeRef.current.contentWindow.postMessage({ type: 'HOST_SELECTED_USER', payload: selectedUser }, '*');
+    }
+    // also post to remote window if opened as fallback (non-MF)
+    try {
+      const rw = remoteWinRef.current;
+      if (rw && !rw.closed) {
+        console.log('[Host] posting HOST_SELECTED_USER to remote window', selectedUser);
+        rw.postMessage({ type: 'HOST_SELECTED_USER', payload: selectedUser }, '*');
+      }
+    } catch (e) {
+      console.warn('Error posting to remote window', e);
     }
   }, [selectedUser]);
 
@@ -82,7 +102,7 @@ export default function Dashboard() {
       for (let i = 0; i < maxAttempts && !cancelled; i++) {
         setAttempts(i + 1);
         try {
-          const res = await fetch(REMOTE_URL, { method: 'GET', cache: 'no-store' });
+          const res = await fetch(REMOTE_ENTRY, { method: 'GET', cache: 'no-store' });
           if (res.ok) {
             setRemoteReady(true);
             setChecking(false);
@@ -105,6 +125,16 @@ export default function Dashboard() {
   }, []);
 
   const openRemote = () => window.open(REMOTE_BASE + '/', '_blank');
+  const openRemoteWindow = () => {
+    try {
+      const w = window.open(REMOTE_BASE + '/', '_blank');
+      remoteWinRef.current = w;
+      return w;
+    } catch (e) {
+      console.warn('Could not open remote window', e);
+      return null;
+    }
+  };
   const retryCheck = () => {
     setAttempts(0);
     setRemoteReady(false);
@@ -113,7 +143,7 @@ export default function Dashboard() {
     // trigger the effect by changing a key - simplest is to re-run the check by calling fetch flow directly
     (async () => {
       try {
-        const res = await fetch(REMOTE_URL, { method: 'GET', cache: 'no-store' });
+        const res = await fetch(REMOTE_ENTRY, { method: 'GET', cache: 'no-store' });
         if (res.ok) {
           setRemoteReady(true);
           setRemoteError(null);
@@ -127,36 +157,8 @@ export default function Dashboard() {
     })();
   };
 
-  // Ensure the remote's Vite client and React preamble are loaded into the host
-  // page context so Vite's react plugin (react-refresh) can operate when we
-  // dynamically import a module served by the remote dev server.
-  async function ensureRemotePreamble() {
-    try {
-      // load remote @vite/client (enables HMR client)
-      if (!document.querySelector(`script[src="${REMOTE_BASE}/@vite/client"]`)) {
-        await new Promise((resolve, reject) => {
-          const s = document.createElement('script');
-          s.type = 'module';
-          s.src = `${REMOTE_BASE}/@vite/client`;
-          s.onload = () => resolve(null);
-          s.onerror = (e) => reject(e);
-          document.head.appendChild(s);
-        });
-      }
-
-      // install react-refresh preamble from remote so plugin-react detects it
-      if (!window.__vite_plugin_react_preamble_installed__) {
-        const preamble = document.createElement('script');
-        preamble.type = 'module';
-        preamble.textContent = `import RefreshRuntime from "${REMOTE_BASE}/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window); window.$RefreshReg$ = () => {}; window.$RefreshSig$ = () => (type) => type; window.__vite_plugin_react_preamble_installed__ = true;`;
-        document.head.appendChild(preamble);
-      }
-      return true;
-    } catch (err) {
-      // ignore — caller will handle fallback
-      return false;
-    }
-  }
+  // No dev-time preamble here — we will rely on Module Federation to provide
+  // a single React instance (shared) so hooks remain valid.
 
   return (
     <div className="p-4">
@@ -191,12 +193,8 @@ export default function Dashboard() {
                       // then dynamically create a lazy component. We keep the LazyRemote
                       // in state so it survives re-renders.
                       if (!LazyRemote) {
-                        // kick off preamble + dynamic import
-                        ensureRemotePreamble().then(() => {
-                          setLazyRemote(() => React.lazy(() => import(/* @vite-ignore */ REMOTE_URL)));
-                        }).catch(() => {
-                          // fallthrough; user can Retry
-                        });
+                        // kick off dynamic import via Module Federation runtime
+                        setLazyRemote(() => React.lazy(() => import('remote_react/RemoteReactApp')));
                         return <div>Preparing remote...</div>;
                       }
                       const R = LazyRemote;
@@ -212,7 +210,7 @@ export default function Dashboard() {
                 {checking && <p className="text-sm text-blue-600">Checking remote availability... (attempt {attempts})</p>}
                 {remoteError && <p className="text-sm text-red-600">{remoteError}</p>}
                 <div className="flex gap-2">
-                  <button className="px-3 py-1 bg-blue-600 text-white rounded" onClick={openRemote}>Open Remote</button>
+                  <button className="px-3 py-1 bg-blue-600 text-white rounded" onClick={openRemoteWindow}>Open Remote</button>
                   <button className="px-3 py-1 bg-gray-200 rounded" onClick={retryCheck}>Retry</button>
                 </div>
                 <div className="text-xs text-gray-500 mt-2">Tip: Start the remote with <code>cd remote-react && npm run dev</code></div>
